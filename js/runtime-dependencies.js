@@ -3,11 +3,13 @@ export const RUNTIME_DEPENDENCIES = Object.freeze({
     globalName: "JSZip",
     label: "EPUB packaging tools",
     url: "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js",
+    integrity: "sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG",
   }),
   mammoth: Object.freeze({
     globalName: "mammoth",
     label: "DOCX converter",
     url: "https://unpkg.com/mammoth@1.12.0/mammoth.browser.min.js",
+    integrity: "sha384-fWLn06AIo00H32MDcWUZTT+4Ru3OuoYn1DRH0o6JkhDl89YFSF4tJ4odze9bI+4r",
   }),
   pdfjs: Object.freeze({
     key: "pdfjs",
@@ -34,7 +36,7 @@ export function createScriptDependencyLoader({
   const pending = new Map();
 
   return function loadScriptDependency(dependency, { timeoutMs = 12000 } = {}) {
-    const { globalName, label, url } = dependency || {};
+    const { globalName, integrity, label, url } = dependency || {};
     if (!documentRef || !globalName || !label || !url) {
       return Promise.reject(new TypeError("Invalid script dependency descriptor"));
     }
@@ -42,6 +44,10 @@ export function createScriptDependencyLoader({
     if (pending.has(globalName)) return pending.get(globalName);
 
     const script = documentRef.createElement("script");
+    if (integrity) {
+      script.integrity = integrity;
+      script.crossOrigin = "anonymous";
+    }
     script.src = url;
     script.async = true;
     script.dataset.koboforgeDependency = globalName;
