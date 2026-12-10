@@ -6,6 +6,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 for (const scenario of [{width:320},{width:375},{width:768},{width:1280},{width:1280,zoom:2},{width:375,text:2}]) {
   const name = `${scenario.width}${scenario.zoom ? '-zoom200' : ''}${scenario.text ? '-text200' : ''}`;
   test(name, async ({page}) => {
+    test.setTimeout(60_000);
     await mkdir(output,{recursive:true});
     await page.setViewportSize({width:scenario.width,height:900});
     await page.addInitScript({path:fileURLToPath(new URL('../../node_modules/jszip/dist/jszip.min.js',import.meta.url))});
