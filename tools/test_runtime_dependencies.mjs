@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import {
+  RUNTIME_DEPENDENCIES,
   RuntimeDependencyError,
   createModuleDependencyLoader,
   createScriptDependencyLoader,
@@ -18,6 +19,14 @@ async function rejects(promise, pattern, message) {
   assertions += 1;
 }
 
+for (const dependency of Object.values(RUNTIME_DEPENDENCIES).filter(({ globalName }) => globalName)) {
+  equal(
+    typeof dependency.integrity === "string" && dependency.integrity.startsWith("sha384-"),
+    true,
+    `${dependency.globalName} should declare SHA-384 integrity`,
+  );
+}
+
 const dom = new JSDOM("<!doctype html><head></head><body></body>", {
   url: "https://example.test/KoboForge/",
 });
@@ -26,8 +35,7 @@ const loadScriptDependency = createScriptDependencyLoader({
   globalRef: dom.window,
 });
 const docxDependency = {
-  globalName: "mammoth",
-  label: "DOCX converter",
+  ...RUNTIME_DEPENDENCIES.mammoth,
   url: "https://cdn.example.test/mammoth.js",
 };
 
@@ -36,9 +44,13 @@ const duplicateDocxLoad = loadScriptDependency(docxDependency);
 equal(firstDocxLoad, duplicateDocxLoad, "concurrent script requests should share one promise");
 equal(dom.window.document.scripts.length, 1, "concurrent requests should append one script");
 
+const docxScript = dom.window.document.scripts[0];
+equal(docxScript.integrity, docxDependency.integrity, "script should copy the declared integrity");
+equal(docxScript.crossOrigin, "anonymous", "integrity-protected script should use anonymous CORS");
+
 const mammoth = { convertToHtml() {} };
 dom.window.mammoth = mammoth;
-dom.window.document.scripts[0].dispatchEvent(new dom.window.Event("load"));
+docxScript.dispatchEvent(new dom.window.Event("load"));
 equal(await firstDocxLoad, mammoth, "script load should resolve the declared global");
 equal(
   await loadScriptDependency(docxDependency),
