@@ -8,8 +8,8 @@ export const RUNTIME_DEPENDENCIES = Object.freeze({
   mammoth: Object.freeze({
     globalName: "mammoth",
     label: "DOCX converter",
-    url: "https://unpkg.com/mammoth@1.12.0/mammoth.browser.min.js",
-    integrity: "sha384-fWLn06AIo00H32MDcWUZTT+4Ru3OuoYn1DRH0o6JkhDl89YFSF4tJ4odze9bI+4r",
+    url: "https://unpkg.com/mammoth@1.12.3/mammoth.browser.min.js",
+    integrity: "sha384-xqNXvcKbEqifokHcBnB0H32p+OQchhD/T/xJGWCMAW5fC0c0MBf9atO3weoPCT84",
   }),
   pdfjs: Object.freeze({
     key: "pdfjs",
