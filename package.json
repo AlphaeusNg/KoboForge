@@ -22,6 +22,7 @@
     "@xmldom/xmldom": "0.8.15",
     "mammoth": {
       "argparse": "^2.0.1"
-    }
+    },
+    "parse5": "8.1.1"
   }
 }
