@@ -109,7 +109,6 @@
         async function loadPdfJs() {
             if (pdfjsLib) return pdfjsLib;
             const module = await loadModuleDependency(RUNTIME_DEPENDENCIES.pdfjs);
-            module.GlobalWorkerOptions.workerSrc = RUNTIME_DEPENDENCIES.pdfjs.workerUrl;
             pdfjsLib = module;
             return pdfjsLib;
         }

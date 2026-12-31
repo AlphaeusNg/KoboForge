@@ -1,3 +1,5 @@
+import { webcrypto } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import {
@@ -19,13 +21,16 @@ async function rejects(promise, pattern, message) {
   assertions += 1;
 }
 
-for (const dependency of Object.values(RUNTIME_DEPENDENCIES).filter(({ globalName }) => globalName)) {
+for (const dependency of Object.values(RUNTIME_DEPENDENCIES)) {
   equal(
     typeof dependency.integrity === "string" && dependency.integrity.startsWith("sha384-"),
     true,
-    `${dependency.globalName} should declare SHA-384 integrity`,
+    `${dependency.label} should declare SHA-384 integrity`,
   );
 }
+
+const { pdfjs } = RUNTIME_DEPENDENCIES;
+assert.match(pdfjs.workerIntegrity, /^sha384-/);
 
 const dom = new JSDOM("<!doctype html><head></head><body></body>", {
   url: "https://example.test/KoboForge/",
@@ -173,5 +178,118 @@ equal(attempts[3], pdfDependency.url + "?v=1&retry=3#section", "preserve query a
 rejectLate(new Error("late failure"));
 await new Promise((resolve) => setImmediate(resolve));
 equal(loadTagged(tagged), latest, "late failure must not evict the successful retry");
+
+const bundles = new Map();
+for (const source of [pdfjs.url, pdfjs.workerUrl]) {
+  const filename = source.split("/").pop();
+  bundles.set(source, await readFile(new URL(`../node_modules/pdfjs-dist/build/${filename}`, import.meta.url)));
+}
+
+function verifiedLoader({ tamper, ...overrides } = {}) {
+  const requests = [];
+  const imports = [];
+  const blobs = new Map();
+  const revoked = [];
+  const load = createModuleDependencyLoader({
+    fetchFn(url, options) {
+      requests.push(url);
+      assert.deepEqual(options, { mode: "cors", credentials: "omit" });
+      const body = bundles.get(url.split("?")[0]);
+      assert.ok(body);
+      return new Response(url === tamper ? Buffer.concat([body, Buffer.from("//")]) : body);
+    },
+    digestFn: webcrypto.subtle.digest.bind(webcrypto.subtle),
+    createObjectURLFn(blob) {
+      const url = `blob:test-${blobs.size}`;
+      blobs.set(url, blob);
+      return url;
+    },
+    revokeObjectURLFn: (url) => revoked.push(url),
+    importFn(url) {
+      imports.push(url);
+      return { GlobalWorkerOptions: {} };
+    },
+    ...overrides,
+  });
+  return { load, requests, imports, blobs, revoked };
+}
+
+for (const tamper of [pdfjs.url, pdfjs.workerUrl]) {
+  const { load, requests, imports, blobs, revoked } = verifiedLoader({ tamper });
+  const failed = load(pdfjs);
+  equal(load(pdfjs), failed, "verification should be shared");
+  await rejects(failed, (error) => error instanceof RuntimeDependencyError
+    && error.cause.message === `Integrity mismatch for ${tamper}`, "reject altered bytes");
+  equal(imports.length, 0, "neither file may be executed before both hashes match");
+  const retry = load(pdfjs);
+  equal(retry !== failed, true, "tamper should evict the attempt");
+  const module = await retry;
+  assert.deepEqual(requests, [pdfjs.url, pdfjs.workerUrl, pdfjs.url + "?retry=1", pdfjs.workerUrl + "?retry=1"]);
+  assert.deepEqual(imports, ["blob:test-0"]);
+  assert.deepEqual(revoked, ["blob:test-0"]);
+  equal(module.GlobalWorkerOptions.workerSrc, "blob:test-1", "retain the verified worker");
+  for (const [url, source] of [[imports[0], pdfjs.url], [module.GlobalWorkerOptions.workerSrc, pdfjs.workerUrl]]) {
+    equal(blobs.get(url).type, "text/javascript", "use JavaScript blobs");
+    assert.deepEqual(Buffer.from(await blobs.get(url).arrayBuffer()), bundles.get(source));
+  }
+}
+
+{
+  let expireFetch;
+  const { load, imports } = verifiedLoader({
+    fetchFn: () => new Promise(() => {}),
+    setTimeoutFn(callback, delay) {
+      equal(delay, 12000, "timeout covers the fetch");
+      expireFetch = callback;
+    },
+    clearTimeoutFn() {},
+  });
+  const first = load(pdfjs);
+  expireFetch();
+  await rejects(first, (error) => error instanceof RuntimeDependencyError
+    && error.cause.message === "Timed out after 12000 ms", "reject stalled fetch");
+  const retry = load(pdfjs);
+  equal(retry !== first, true, "stalled fetch must be evicted");
+  expireFetch();
+  await rejects(retry, RuntimeDependencyError, "retry has its own timeout");
+  equal(imports.length, 0, "stalled fetch must not import");
+}
+
+{
+  let expireImport;
+  let finishImport;
+  let signalImport;
+  const started = new Promise((resolve) => { signalImport = resolve; });
+  const { load, revoked, blobs } = verifiedLoader({
+    setTimeoutFn(callback) { expireImport = callback; },
+    clearTimeoutFn() {},
+    importFn: () => new Promise((resolve) => {
+      finishImport = resolve;
+      signalImport();
+    }),
+  });
+  const loading = load(pdfjs);
+  await started;
+  expireImport();
+  await rejects(loading, RuntimeDependencyError, "timeout covers verified import");
+  assert.deepEqual(revoked, ["blob:test-0"]);
+  const late = { GlobalWorkerOptions: {} };
+  finishImport(late);
+  await new Promise((resolve) => setImmediate(resolve));
+  equal(blobs.size, 1, "late import cannot create a worker URL");
+  equal(late.GlobalWorkerOptions.workerSrc, undefined, "late import cannot configure a worker");
+}
+
+for (const overrides of [
+  { fetchFn: () => new Response(null, { status: 503 }) },
+  { fetchFn: () => Promise.reject(new Error("offline")) },
+  { digestFn: null },
+  { importFn: () => Promise.reject(new Error("import failed")) },
+  { importFn: () => ({}) },
+]) {
+  const { load, revoked } = verifiedLoader(overrides);
+  await rejects(load(pdfjs), RuntimeDependencyError, "verified loader should wrap failures");
+  assert.deepEqual(revoked, overrides.importFn ? ["blob:test-0"] : []);
+}
 
 console.log(`Runtime dependency tests passed (${assertions} assertions).`);

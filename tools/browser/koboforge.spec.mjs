@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { readFile, readdir } from "node:fs/promises";
 import { extname, join, posix } from "node:path";
@@ -295,7 +296,25 @@ async function routeLocalPdfJs(page) {
     (url) => url.origin + url.pathname === PDFJS_MODULE_URL,
     (route) => route.fulfill(response(moduleBody)),
   );
-  await page.route(PDFJS_WORKER_URL, async (route) => route.fulfill(response(workerBody)));
+  await page.route(
+    (url) => url.origin + url.pathname === PDFJS_WORKER_URL,
+    (route) => route.fulfill(response(workerBody)),
+  );
+}
+
+async function routeStubPdfJs(page, body) {
+  await routeLocalPdfJs(page);
+  const integrity = "sha384-" + createHash("sha384").update(body).digest("base64");
+  await page.route("**/js/runtime-dependencies.js*", async (route) => {
+    const response = await route.fetch();
+    const source = await response.text();
+    await route.fulfill({ response, body: source.replace(RUNTIME_DEPENDENCIES.pdfjs.integrity, integrity) });
+  });
+  await page.route(PDFJS_MODULE_URL, (route) => route.fulfill({
+    contentType: "application/javascript",
+    headers: { "access-control-allow-origin": "*" },
+    body,
+  }));
 }
 
 function normalizeDocumentText(value) {
@@ -1443,7 +1462,7 @@ test("retries a stalled PDF.js import and exports the PDF", async ({ page }, tes
   errors.shift();
 
   const retry = page.waitForRequest(PDFJS_MODULE_URL + "?retry=1");
-  const worker = page.waitForRequest(PDFJS_WORKER_URL);
+  const worker = page.waitForRequest(PDFJS_WORKER_URL + "?retry=1");
   await input.setInputFiles(file);
   await Promise.all([retry, worker]);
   await expect(page.locator("#status")).toHaveText("PDF ready · editable · Kobo Libra Colour", {
@@ -1458,15 +1477,7 @@ test("retries a stalled PDF.js import and exports the PDF", async ({ page }, tes
 });
 
 test("keeps single-column PDF words ordered and correctly spaced in EPUB", async ({ page }) => {
-  await page.route(
-    PDFJS_MODULE_URL,
-    async (route) => route.fulfill({
-      status: 200,
-      contentType: "application/javascript",
-      headers: { "access-control-allow-origin": "*" },
-      body: pdfFidelityModuleSource(),
-    }),
-  );
+  await routeStubPdfJs(page, pdfFidelityModuleSource());
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.locator("#deviceSpec")).not.toHaveText("—");
   await page.locator("#fileInput").setInputFiles({
@@ -1519,15 +1530,7 @@ test("keeps single-column PDF words ordered and correctly spaced in EPUB", async
 });
 
 test("keeps PDF poetry lineation and folds floating verse numbers into prose", async ({ page }) => {
-  await page.route(
-    PDFJS_MODULE_URL,
-    async (route) => route.fulfill({
-      status: 200,
-      contentType: "application/javascript",
-      headers: { "access-control-allow-origin": "*" },
-      body: pdfReadabilityModuleSource(),
-    }),
-  );
+  await routeStubPdfJs(page, pdfReadabilityModuleSource());
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.locator("#deviceSpec")).not.toHaveText("—");
   await page.locator("#fileInput").setInputFiles({
