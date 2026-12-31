@@ -28,6 +28,53 @@ function decodeHtmlAttribute(value) {
         .replace(/&gt;/g, '>');
 }
 
+// Record insertion points in the original markup so quoting and entity spelling survive.
+export function rewriteCrossChapterFragmentLinks(chapters) {
+    if (chapters.length < 2) return chapters.map(({ html }) => html);
+
+    const targets = new Map();
+    const tags = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<[a-z](?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
+    const attributes = /\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+    const links = chapters.map(({ fileName, html }) => {
+        const fragments = [];
+        for (const tag of html.matchAll(tags)) {
+            if (tag[0].startsWith('<!')) continue;
+            // Consume all attribute values, including quoted text that looks like markup.
+            for (const attr of tag[0].matchAll(attributes)) {
+                const name = attr[1].toLowerCase();
+                if (name !== 'id' && name !== 'href') continue;
+                const raw = attr[2] ?? attr[3] ?? attr[4];
+                const value = decodeHtmlAttribute(raw);
+                if (name === 'id') {
+                    if (!targets.has(value)) targets.set(value, fileName);
+                } else if (value.startsWith('#') && value.length > 1) {
+                    let id = value.slice(1);
+                    try {
+                        id = decodeURIComponent(id);
+                    } catch {
+                        // A literal percent sign can be part of the ID.
+                    }
+                    const offset = tag.index + attr.index + attr[0].lastIndexOf(raw);
+                    fragments.push({ id, offset });
+                }
+            }
+        }
+        return fragments;
+    });
+
+    return chapters.map(({ fileName, html }, index) => {
+        let result = '';
+        let start = 0;
+        for (const { id, offset } of links[index]) {
+            const target = targets.get(id);
+            if (!target || target === fileName) continue;
+            result += html.slice(start, offset) + target;
+            start = offset;
+        }
+        return result + html.slice(start);
+    });
+}
+
 export class ChapterResourceError extends Error {
     constructor(message) {
         super(message);
@@ -312,6 +359,9 @@ export function buildReflowablePublicationFiles({
         title: String(chapter?.title || `Chapter ${index + 1}`),
         html: String(chapter?.html || '<p>(Empty document)</p>')
     }));
+    const chapterHtml = rewriteCrossChapterFragmentLinks(normalizedChapters.map(({ number, html }) => ({
+        fileName: `chapter-${number}.xhtml`, html
+    })));
     const packageItemIds = new Set([
         'bookid',
         'nav',
@@ -408,7 +458,7 @@ ${ncxNavPoints}
   </navMap>
 </ncx>`);
 
-    normalizedChapters.forEach((chapter) => {
+    normalizedChapters.forEach((chapter, index) => {
         files.set(`OEBPS/chapter-${chapter.number}.xhtml`, `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="${escapeXml(safeLang)}" lang="${escapeXml(safeLang)}">
@@ -417,7 +467,7 @@ ${ncxNavPoints}
   <link rel="stylesheet" type="text/css" href="styles.css"/>
 </head>
 <body>
-${chapter.html}
+${chapterHtml[index]}
 </body>
 </html>`);
     });
