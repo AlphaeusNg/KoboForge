@@ -321,9 +321,9 @@ function normalizeDocumentText(value) {
   return String(value || "").replace(/\s+/g, " ").trim();
 }
 
-async function downloadPublication(page) {
+async function downloadPublication(page, trigger = () => page.locator("#downloadBtn").click()) {
   const downloadPromise = page.waitForEvent("download");
-  await page.locator("#downloadBtn").click();
+  await trigger();
   const download = await downloadPromise;
   const downloadPath = await download.path();
   expect(downloadPath).toBeTruthy();
@@ -331,6 +331,7 @@ async function downloadPublication(page) {
   const imageName = Object.keys(archive.files).find((name) => /^OEBPS\/images\//.test(name));
   return {
     suggestedFilename: download.suggestedFilename(),
+    chapterCount: archive.file(/^OEBPS\/chapter-\d+\.xhtml$/).length,
     chapter: await archive.file("OEBPS/chapter-1.xhtml").async("string"),
     opf: await archive.file("OEBPS/content.opf").async("string"),
     imageName: imageName || "",
@@ -664,6 +665,64 @@ test("restores an edited image book and exports the same publication after reloa
   expect(stablePackageDocument(afterReload.opf)).toBe(stablePackageDocument(beforeReload.opf));
   expect(afterReload.imageName).toBe(beforeReload.imageName);
   expect(Buffer.from(afterReload.imageBytes)).toEqual(Buffer.from(beforeReload.imageBytes));
+});
+
+async function openExportBook(page) {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#deviceSpec")).not.toHaveText("—");
+  await page.locator("#fileInput").setInputFiles({
+    name: "chapters.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from("# First section\n\nFirst paragraph.\n\n# Second section\n\nSecond paragraph."),
+  });
+  await expect(page.locator("#downloadBtn")).toBeEnabled();
+}
+
+test("two rapid Download clicks produce one EPUB", async ({ page }) => {
+  await openExportBook(page);
+  const downloads = [];
+  page.on("download", (download) => downloads.push(download));
+  await downloadPublication(page, () => page.locator("#downloadBtn").evaluate((button) => {
+    button.click();
+    button.click();
+  }));
+  // Give a concurrent export of the same small book time to finish too.
+  await page.waitForTimeout(1000);
+  expect(downloads).toHaveLength(1);
+});
+
+test("Download uses the chapter split setting at click time", async ({ page }) => {
+  await openExportBook(page);
+  await page.evaluate(() => { document.querySelector("#splitChapters").checked = true; });
+  const publication = await downloadPublication(page, () => page.evaluate(() => {
+    document.querySelector("#downloadBtn").click();
+    document.querySelector("#splitChapters").click();
+  }));
+  await expect(page.locator("#splitChapters")).not.toBeChecked();
+  expect(publication.chapterCount).toBe(2);
+});
+
+test("Download exports again after success", async ({ page }) => {
+  await openExportBook(page);
+  await downloadPublication(page);
+  expect((await downloadPublication(page)).chapter).toContain("First paragraph.");
+});
+
+test("Download retries after ZIP generation fails", async ({ page }) => {
+  await openExportBook(page);
+  await page.evaluate(() => {
+    const original = window.JSZip.prototype.generateAsync;
+    window.JSZip.prototype.generateAsync = function () {
+      window.JSZip.prototype.generateAsync = original;
+      throw new Error("Forced ZIP failure");
+    };
+  });
+  await page.locator("#downloadBtn").click();
+  await expect(page.locator("#status")).toHaveText("Forced ZIP failure");
+  const errors = runtimeErrors.get(page);
+  expect(errors).toHaveLength(1);
+  expect(errors.shift()).toContain("Forced ZIP failure");
+  expect((await downloadPublication(page)).chapter).toContain("First paragraph.");
 });
 
 test("successful Download asks to keep or clear the recovery draft", async ({ page }) => {

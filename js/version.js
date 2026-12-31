@@ -6,7 +6,7 @@
   "use strict";
 
   global.SITE_VERSION = {
-    id: "2026.12.31.5",
+    id: "2026.12.31.6",
     repo: "KoboForge",
     label: "Kobo EPUB converter",
     asset: function (path) {
