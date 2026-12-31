@@ -6,6 +6,7 @@ import { median, detectPdfWhitespace } from "../js/pdf-layout.js";
  * Run: node tools/test_logic.mjs
  */
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -683,6 +684,33 @@ assert.equal(lineLooksLikeHeading({ plainText: 'Numbers 13:1-15', maxHeight: 14,
 assert.equal(lineLooksLikeHeading({ plainText: 'A  B  C', maxHeight: 20, medianHeight: 10,
     avgCharWidth: 4, cells: [{ x: 0, end: 5 }, { x: 30, end: 35 }, { x: 65, end: 70 }] }), false,
     'spaced table cells cannot become document headings');
+// Drive each scheduler independently so a leaked callback cannot go unnoticed.
+for (const winner of ['frame', 'timer']) {
+    const source = script.slice(
+        script.indexOf('function yieldForExportProgress()'),
+        script.indexOf('async function setExportStage')
+    );
+    let frame, timer;
+    const cancelled = [];
+    const progress = runInNewContext(source + '\nyieldForExportProgress()', {
+        requestAnimationFrame(callback) { frame = callback; return 11; },
+        cancelAnimationFrame(id) { cancelled.push(['frame', id]); },
+        setTimeout(callback, delay) {
+            assert.equal(delay, 100);
+            timer = callback;
+            return 22;
+        },
+        clearTimeout(id) { cancelled.push(['timer', id]); },
+    });
+    assert.equal(typeof frame, 'function');
+    assert.equal(typeof timer, 'function');
+    assert.deepEqual(cancelled, []);
+    if (winner === 'frame') frame();
+    else timer();
+    await progress;
+    assert.deepEqual(cancelled, [winner === 'frame' ? ['timer', 22] : ['frame', 11]]);
+}
+
 assert.ok(page.includes('function syncBodyFromUi'), 'edit surface must flush into model before export');
 assert.ok(page.includes('function bodyHtmlForExport') && page.includes('syncBodyFromUi()'), 'download path syncs edits');
 assert.ok(page.includes('originalBodyHtml'), 'snapshot original import for diff');

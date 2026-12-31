@@ -4785,7 +4785,15 @@
         function yieldForExportProgress() {
             return new Promise((resolve) => {
                 if (typeof requestAnimationFrame === 'function') {
-                    requestAnimationFrame(() => resolve());
+                    // Hidden tabs can pause animation frames indefinitely.
+                    const frame = requestAnimationFrame(() => {
+                        clearTimeout(timer);
+                        resolve();
+                    });
+                    const timer = setTimeout(() => {
+                        cancelAnimationFrame(frame);
+                        resolve();
+                    }, 100);
                     return;
                 }
                 setTimeout(resolve, 0);

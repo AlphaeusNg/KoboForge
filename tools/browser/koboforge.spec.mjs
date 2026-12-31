@@ -678,6 +678,27 @@ async function openExportBook(page) {
   await expect(page.locator("#downloadBtn")).toBeEnabled();
 }
 
+test("Download produces one EPUB when animation frames are paused", async ({ page }) => {
+  await page.addInitScript(() => {
+    let frameId = 0;
+    window.requestAnimationFrame = () => ++frameId;
+    window.cancelAnimationFrame = () => {};
+  });
+  await openExportBook(page);
+
+  const downloads = [];
+  page.on("download", (download) => downloads.push(download));
+  const [download] = await Promise.all([
+    page.waitForEvent("download", { timeout: 5000 }),
+    page.locator("#downloadBtn").evaluate((button) => button.click()),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/\.epub$/i);
+  const archive = await JSZip.loadAsync(await readFile(await download.path()));
+  expect(await archive.file("OEBPS/chapter-1.xhtml").async("string")).toContain("First paragraph.");
+  await page.waitForTimeout(1000);
+  expect(downloads).toHaveLength(1);
+});
+
 test("two rapid Download clicks produce one EPUB", async ({ page }) => {
   await openExportBook(page);
   const downloads = [];
