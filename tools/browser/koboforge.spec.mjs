@@ -712,6 +712,74 @@ test("discard and Clear remove the IndexedDB recovery draft", async ({ page }) =
   await expect(page.locator("#status")).toHaveText("Waiting for a document.");
 });
 
+function readStoredDrafts(page) {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open("koboforge-drafts", 1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const database = request.result;
+      const drafts = database.transaction("drafts").objectStore("drafts").getAll();
+      database.close();
+      drafts.onerror = () => reject(drafts.error);
+      drafts.onsuccess = () => resolve(drafts.result);
+    };
+  }));
+}
+
+async function failAutosaveWithStoredDraft(page) {
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#deviceSpec")).not.toHaveText("—");
+  await page.locator("#fileInput").setInputFiles({
+    name: "private.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Private text from the earlier draft."),
+  });
+  const status = page.locator("#draftRecoveryStatus");
+  await expect(status).toContainText("Recovery draft saved locally");
+  const saved = await readStoredDrafts(page);
+  expect(saved).toHaveLength(1);
+
+  await page.evaluate(() => {
+    IDBObjectStore.prototype.put = function () {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    };
+  });
+  await openBookDetails(page);
+  await page.locator("#bookTitle").fill("Unsaved title");
+  await expect(status).toHaveText(
+    "This browser could not save a recovery draft. Keep this tab open; editing and Download still work.",
+  );
+  expect(await readStoredDrafts(page)).toEqual(saved);
+  return saved;
+}
+
+test("Clear deletes the earlier draft after an autosave failure", async ({ page }) => {
+  await failAutosaveWithStoredDraft(page);
+  await page.locator("#clearBtn").click();
+  await expect.poll(() => readStoredDrafts(page)).toEqual([]);
+  await expect(page.locator("#draftRecoveryStatus")).toContainText("draft cleared");
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator("html")).toHaveAttribute("data-koboforge-ready", "true");
+  expect(await readStoredDrafts(page)).toEqual([]);
+  await expect(page.locator("#restoreDraftBtn")).toBeHidden();
+  await expect(page.locator("#status")).toHaveText("Waiting for a document.");
+});
+
+test("Clear warns when deletion also fails after an autosave failure", async ({ page }) => {
+  const saved = await failAutosaveWithStoredDraft(page);
+  await page.evaluate(() => {
+    IDBObjectStore.prototype.delete = function () {
+      throw new DOMException("Deletion blocked", "UnknownError");
+    };
+  });
+  await page.locator("#clearBtn").click();
+  await expect(page.locator("#draftRecoveryStatus")).toHaveText(
+    "This browser could not discard the recovery draft. Clear site data before using a shared device.",
+  );
+  expect(await readStoredDrafts(page)).toEqual(saved);
+});
+
 test("removes an unknown draft schema with an actionable status", async ({ page }) => {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.locator("#deviceSpec")).not.toHaveText("—");
