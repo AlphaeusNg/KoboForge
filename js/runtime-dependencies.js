@@ -27,6 +27,8 @@ export class RuntimeDependencyError extends Error {
   }
 }
 
+const DEFAULT_TIMEOUT_MS = 12000;
+
 export function createScriptDependencyLoader({
   documentRef = globalThis.document,
   globalRef = globalThis.window || globalThis,
@@ -35,7 +37,7 @@ export function createScriptDependencyLoader({
 } = {}) {
   const pending = new Map();
 
-  return function loadScriptDependency(dependency, { timeoutMs = 12000 } = {}) {
+  return function loadScriptDependency(dependency, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     const { globalName, integrity, label, url } = dependency || {};
     if (!documentRef || !globalName || !label || !url) {
       return Promise.reject(new TypeError("Invalid script dependency descriptor"));
@@ -96,26 +98,41 @@ export function createScriptDependencyLoader({
 
 export function createModuleDependencyLoader({
   importFn = (url) => import(url),
+  setTimeoutFn = globalThis.setTimeout,
+  clearTimeoutFn = globalThis.clearTimeout,
 } = {}) {
   const pending = new Map();
+  const retries = new Map();
 
-  return function loadModuleDependency(dependency) {
+  return function loadModuleDependency(dependency, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     const { key, label, url } = dependency || {};
     if (!key || !label || !url) {
       return Promise.reject(new TypeError("Invalid module dependency descriptor"));
     }
     if (pending.has(key)) return pending.get(key);
 
-    let imported;
-    try {
-      imported = importFn(url);
-    } catch (error) {
-      return Promise.reject(new RuntimeDependencyError(label, error));
+    const retry = retries.get(key) || 0;
+    let importUrl = url;
+    if (retry) {
+      // A browser can keep a failed or stalled import in its module map.
+      const hash = url.indexOf("#");
+      const base = hash < 0 ? url : url.slice(0, hash);
+      const fragment = hash < 0 ? "" : url.slice(hash);
+      importUrl = `${base}${base.includes("?") ? "&" : "?"}retry=${retry}${fragment}`;
     }
-    const promise = Promise.resolve(imported).catch((error) => {
-      if (pending.get(key) === promise) pending.delete(key);
+
+    let timerId;
+    const promise = new Promise((resolve, reject) => {
+      timerId = setTimeoutFn(
+        () => reject(new Error(`Timed out after ${timeoutMs} ms`)),
+        timeoutMs,
+      );
+      Promise.resolve(importFn(importUrl)).then(resolve, reject);
+    }).catch((error) => {
+      retries.set(key, retry + 1);
+      pending.delete(key);
       throw new RuntimeDependencyError(label, error);
-    });
+    }).finally(() => clearTimeoutFn(timerId));
     pending.set(key, promise);
     return promise;
   };
