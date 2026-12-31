@@ -13,6 +13,8 @@ export const RUNTIME_DEPENDENCIES = Object.freeze({
   }),
   pdfjs: Object.freeze({
     key: "pdfjs",
+    integrity: "sha384-iFreJLYJz3yZXDcGivJRXeHAo/NHOLP/QIK1neoV/fI0muPBJGNUhorvDzwNiIF/",
+    workerIntegrity: "sha384-TP/IyAALg2YIe4jQVEJ6WwbztilE5pDhTVEmz5gPXnu3JwDPws/1dWcJwLnX/+GJ",
     label: "PDF converter",
     url: "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/build/pdf.min.mjs",
     workerUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.2.108/build/pdf.worker.min.mjs",
@@ -98,6 +100,10 @@ export function createScriptDependencyLoader({
 
 export function createModuleDependencyLoader({
   importFn = (url) => import(url),
+  fetchFn = globalThis.fetch?.bind(globalThis),
+  digestFn = globalThis.crypto?.subtle?.digest?.bind(globalThis.crypto.subtle),
+  createObjectURLFn = (blob) => URL.createObjectURL(blob),
+  revokeObjectURLFn = (url) => URL.revokeObjectURL(url),
   setTimeoutFn = globalThis.setTimeout,
   clearTimeoutFn = globalThis.clearTimeout,
 } = {}) {
@@ -112,27 +118,69 @@ export function createModuleDependencyLoader({
     if (pending.has(key)) return pending.get(key);
 
     const retry = retries.get(key) || 0;
-    let importUrl = url;
-    if (retry) {
-      // A browser can keep a failed or stalled import in its module map.
-      const hash = url.indexOf("#");
-      const base = hash < 0 ? url : url.slice(0, hash);
-      const fragment = hash < 0 ? "" : url.slice(hash);
-      importUrl = `${base}${base.includes("?") ? "&" : "?"}retry=${retry}${fragment}`;
+    function retryUrl(source) {
+      if (!retry) return source;
+      const hash = source.indexOf("#");
+      const base = hash < 0 ? source : source.slice(0, hash);
+      const fragment = source.slice(base.length);
+      return `${base}${base.includes("?") ? "&" : "?"}retry=${retry}${fragment}`;
     }
 
+    async function verifiedBytes(source, integrity) {
+      if (!source || !integrity || !digestFn) throw new Error("Cannot verify module integrity");
+      const response = await fetchFn(retryUrl(source), { mode: "cors", credentials: "omit" });
+      if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${source}`);
+      const bytes = await response.arrayBuffer();
+      const digest = await digestFn("SHA-384", bytes);
+      const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+      if (integrity !== `sha384-${hash}`) throw new Error(`Integrity mismatch for ${source}`);
+      return bytes;
+    }
+
+    const scriptUrl = (bytes) => createObjectURLFn(new Blob([bytes], { type: "text/javascript" }));
+    let expired = false;
+    let moduleUrl;
     let timerId;
+    async function load() {
+      const { integrity, workerUrl, workerIntegrity } = dependency;
+      if (integrity === undefined && workerIntegrity === undefined) return importFn(retryUrl(url));
+
+      const [moduleBytes, workerBytes] = await Promise.all([
+        verifiedBytes(url, integrity),
+        verifiedBytes(workerUrl, workerIntegrity),
+      ]);
+      if (expired) return;
+      moduleUrl = scriptUrl(moduleBytes);
+      const module = await importFn(moduleUrl);
+      if (expired) return;
+      if (!module.GlobalWorkerOptions) throw new Error("Missing GlobalWorkerOptions");
+      const workerSrc = scriptUrl(workerBytes);
+      try {
+        // PDF.js can start new workers throughout the session.
+        module.GlobalWorkerOptions.workerSrc = workerSrc;
+      } catch (error) {
+        revokeObjectURLFn(workerSrc);
+        throw error;
+      }
+      return module;
+    }
+
     const promise = new Promise((resolve, reject) => {
-      timerId = setTimeoutFn(
-        () => reject(new Error(`Timed out after ${timeoutMs} ms`)),
-        timeoutMs,
-      );
-      Promise.resolve(importFn(importUrl)).then(resolve, reject);
+      timerId = setTimeoutFn(() => {
+        expired = true;
+        reject(new Error(`Timed out after ${timeoutMs} ms`));
+      }, timeoutMs);
+      load().then(resolve, reject);
     }).catch((error) => {
-      retries.set(key, retry + 1);
-      pending.delete(key);
+      if (pending.get(key) === promise) {
+        retries.set(key, retry + 1);
+        pending.delete(key);
+      }
       throw new RuntimeDependencyError(label, error);
-    }).finally(() => clearTimeoutFn(timerId));
+    }).finally(() => {
+      clearTimeoutFn(timerId);
+      if (moduleUrl) revokeObjectURLFn(moduleUrl);
+    });
     pending.set(key, promise);
     return promise;
   };
