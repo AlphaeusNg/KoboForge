@@ -148,6 +148,38 @@ check(
   "failed Download should return before the keep-or-clear prompt",
 );
 
+const saves = [];
+const timers = new Set();
+const autosave = {
+  currentOutput: {}, draftStorageUnavailable: false, draftExportDecisionPending: false,
+  draftSaveTimer: null, draftRevision: 0, draftPersisted: false, draftWriteChain: Promise.resolve(),
+  setTimeout(callback) { timers.add(callback); return callback; },
+  clearTimeout(callback) { timers.delete(callback); },
+  currentDraftRecord: () => valid,
+  draftStore: { save(record) { saves.push(record); return record; } },
+  showDraftNotice() {},
+  draftSavedTime() { return ""; },
+};
+runInNewContext(app.slice(
+  app.indexOf("function cancelPendingDraftSave("),
+  app.indexOf("async function removePersistedDraft("),
+), autosave);
+autosave.scheduleDraftSave();
+autosave.flushPendingDraftSave();
+autosave.flushPendingDraftSave();
+await autosave.draftWriteChain;
+check(timers.size === 0 && saves.length === 1, "two lifecycle events should consume one pending save");
+autosave.scheduleDraftSave();
+autosave.cancelPendingDraftSave();
+autosave.flushPendingDraftSave();
+await autosave.draftWriteChain;
+check(saves.length === 1, "a cancelled save must stay cancelled even with an open book");
+autosave.scheduleDraftSave();
+autosave.flushPendingDraftSave();
+autosave.draftStorageUnavailable = true;
+await autosave.draftWriteChain;
+check(saves.length === 1, "a queued flush should respect storage failure before the write starts");
+
 const removalSource = app.match(/^([ \t]*)async function removePersistedDraft\b[\s\S]*?^\1}/m)[0];
 for (const unavailable of [false, true]) {
   let removed = false;
