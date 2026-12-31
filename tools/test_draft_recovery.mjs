@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
@@ -146,6 +147,34 @@ check(
   /statusEl\.textContent = error\.message \|\| 'EPUB build failed\.';\s*setProgress\(0\);\s*return;\s*\}\s*await promptDraftDecisionAfterExport\(\);/.test(app),
   "failed Download should return before the keep-or-clear prompt",
 );
+
+const removalSource = app.match(/^([ \t]*)async function removePersistedDraft\b[\s\S]*?^\1}/m)[0];
+for (const unavailable of [false, true]) {
+  let removed = false;
+  let notice;
+  const context = {
+    draftStorageUnavailable: true,
+    draftWriteChain: Promise.resolve(),
+    draftStore: unavailable ? createDraftStore(null) : { remove() { removed = true; } },
+    pendingDraft: null,
+    draftExportDecisionPending: false,
+    cancelPendingDraftSave() {},
+    hideDraftNotice() { notice = undefined; },
+    showDraftNotice(message) { notice = message; },
+  };
+  const removeDraft = runInNewContext(`(${removalSource})`, context);
+  await removeDraft({ notice: "Local recovery draft cleared." });
+  if (unavailable) {
+    check(
+      notice === "This browser could not discard the recovery draft. Clear site data before using a shared device.",
+      "unavailable IndexedDB should warn that the draft could not be deleted",
+    );
+  } else {
+    check(removed, "a previous autosave failure must not prevent deletion");
+    check(notice === "Local recovery draft cleared.", "successful deletion should confirm removal");
+    check(context.draftStorageUnavailable, "deletion should not re-enable failed autosaves");
+  }
+}
 
 const backup = buildProjectBackup(valid);
 check(backup?.kind === PROJECT_BACKUP_KIND, "a project backup should identify its file kind");

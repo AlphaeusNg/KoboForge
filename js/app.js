@@ -4969,10 +4969,7 @@
             cancelPendingDraftSave();
             pendingDraft = null;
             draftExportDecisionPending = false;
-            if (draftStorageUnavailable) {
-                if (notice) hideDraftNotice();
-                return;
-            }
+            // A failed write can leave an older draft that we can still delete.
             const removal = draftWriteChain
                 .catch(() => undefined)
                 .then(() => draftStore.remove());
