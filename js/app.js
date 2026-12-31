@@ -5345,63 +5345,69 @@
             processFile(files[0]);
         });
 
+        let exportInFlight = false;
         downloadBtn.addEventListener('click', async () => {
-            if (!currentOutput) return;
+            if (!currentOutput || exportInFlight) return;
+            exportInFlight = true;
             try {
-                const title = bookTitleInput.value.trim() || currentOutput.title;
-                const author = bookAuthorInput.value.trim() || currentOutput.author || 'Unknown';
-                const lang = (bookLangInput?.value || 'en').trim() || 'en';
-                const bodyHtml = bodyHtmlForExport();
-                const stats = buildTrackChangesDocument(
-                    currentOutput.originalBodyHtml || '',
-                    bodyHtml
-                );
-                const headBit = stats.headingChanges
-                    ? `, ${stats.headingChanges} heading`
-                    : '';
-                const structureBit = stats.structuredChanges
-                    ? `, ${stats.structuredChanges} formatting/object`
-                    : '';
-                await setExportStage('Images', 25);
-                const split = !!(splitChaptersEl && splitChaptersEl.checked);
-                const blob = await buildEpubBlob({
-                    title,
-                    author,
-                    lang,
-                    bodyHtml,
-                    splitChapters: split,
-                    onStage: async (stage) => {
-                        if (stage === 'images') await setExportStage('Images', 30);
-                        if (stage === 'package') await setExportStage('Package', 60);
-                        if (stage === 'zip') await setExportStage('ZIP', 85);
+                try {
+                    const title = bookTitleInput.value.trim() || currentOutput.title;
+                    const author = bookAuthorInput.value.trim() || currentOutput.author || 'Unknown';
+                    const lang = (bookLangInput?.value || 'en').trim() || 'en';
+                    const base = currentFile?.name?.replace(/\.[^.]+$/, '') || title;
+                    const outputBase = slugify(title || base) || 'koboforge-output';
+                    const split = !!splitChaptersEl?.checked;
+                    const bodyHtml = bodyHtmlForExport();
+                    const stats = buildTrackChangesDocument(
+                        currentOutput.originalBodyHtml || '',
+                        bodyHtml
+                    );
+                    const headBit = stats.headingChanges
+                        ? `, ${stats.headingChanges} heading`
+                        : '';
+                    const structureBit = stats.structuredChanges
+                        ? `, ${stats.structuredChanges} formatting/object`
+                        : '';
+                    await setExportStage('Images', 25);
+                    const blob = await buildEpubBlob({
+                        title,
+                        author,
+                        lang,
+                        bodyHtml,
+                        splitChapters: split,
+                        onStage: async (stage) => {
+                            if (stage === 'images') await setExportStage('Images', 30);
+                            if (stage === 'package') await setExportStage('Package', 60);
+                            if (stage === 'zip') await setExportStage('ZIP', 85);
+                        }
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = `${outputBase}.epub`;
+                    link.click();
+                    URL.revokeObjectURL(url);
+                    setProgress(100, 'Done');
+                    savePrefs();
+                    saveDevicePrefs();
+                    statusEl.textContent = stats.navItems.length
+                        ? `EPUB downloaded with your edits (+${stats.added}/−${stats.removed}${headBit}${structureBit} vs import). Nothing left your browser.`
+                        : 'Reflowable EPUB ready. Nothing left your browser.';
+                    if (editMode === 'diff') renderDiffPanel();
+                } catch (error) {
+                    if (error instanceof EmbeddedImageError || error instanceof ChapterResourceError) {
+                        console.warn('[KoboForge] EPUB resource validation stopped export', error.message);
+                    } else {
+                        console.error('[KoboForge]', error);
                     }
-                });
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = url;
-                const base = currentFile?.name?.replace(/\.[^.]+$/, '') || title;
-                const outputBase = slugify(title || base) || 'koboforge-output';
-                link.download = `${outputBase}.epub`;
-                link.click();
-                URL.revokeObjectURL(url);
-                setProgress(100, 'Done');
-                savePrefs();
-                saveDevicePrefs();
-                statusEl.textContent = stats.navItems.length
-                    ? `EPUB downloaded with your edits (+${stats.added}/−${stats.removed}${headBit}${structureBit} vs import). Nothing left your browser.`
-                    : 'Reflowable EPUB ready. Nothing left your browser.';
-                if (editMode === 'diff') renderDiffPanel();
-            } catch (error) {
-                if (error instanceof EmbeddedImageError || error instanceof ChapterResourceError) {
-                    console.warn('[KoboForge] EPUB resource validation stopped export', error.message);
-                } else {
-                    console.error('[KoboForge]', error);
+                    statusEl.textContent = error.message || 'EPUB build failed.';
+                    setProgress(0);
+                    return;
                 }
-                statusEl.textContent = error.message || 'EPUB build failed.';
-                setProgress(0);
-                return;
+                await promptDraftDecisionAfterExport();
+            } finally {
+                exportInFlight = false;
             }
-            await promptDraftDecisionAfterExport();
         });
 
         async function processFile(file, extraImageFiles = [], discardAlreadyConfirmed = false) {
