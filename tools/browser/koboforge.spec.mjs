@@ -729,7 +729,7 @@ function readStoredDrafts(page) {
   }));
 }
 
-async function failAutosaveWithStoredDraft(page) {
+async function importStoredDraft(page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.locator("#deviceSpec")).not.toHaveText("—");
   await page.locator("#fileInput").setInputFiles({
@@ -741,7 +741,59 @@ async function failAutosaveWithStoredDraft(page) {
   await expect(status).toContainText("Recovery draft saved locally");
   const saved = await readStoredDrafts(page);
   expect(saved).toHaveLength(1);
+  return saved;
+}
 
+async function editPendingTitle(page) {
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await importStoredDraft(page);
+  await openBookDetails(page);
+  await page.clock.pauseAt(new Date(now.getTime() + 60_000));
+  await page.locator("#bookTitle").fill("Updated title");
+}
+
+function hideDocument(page) {
+  return page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+}
+
+function hidePage(page) {
+  return page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+}
+
+for (const [event, dispatch] of [["visibilitychange", hideDocument], ["pagehide", hidePage]]) {
+  test(`${event} saves a pending title before the debounce expires`, async ({ page }) => {
+    await editPendingTitle(page);
+    await dispatch(page);
+    await expect.poll(async () => (await readStoredDrafts(page))[0]?.book.title).toBe("Updated title");
+    await page.clock.resume();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator("#restoreDraftBtn").click();
+    await expect(page.locator("#bookTitle")).toHaveValue("Updated title");
+  });
+}
+
+test("Clear cancels a pending title before visibilitychange and pagehide", async ({ page }) => {
+  await editPendingTitle(page);
+  await page.locator("#clearBtn").evaluate(button => button.click());
+  await hideDocument(page);
+  await hidePage(page);
+  await page.clock.runFor(700);
+  await expect(page.locator("#draftRecoveryStatus")).toContainText("draft cleared");
+  expect(await readStoredDrafts(page)).toEqual([]);
+  await page.clock.resume();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator("html")).toHaveAttribute("data-koboforge-ready", "true");
+  expect(await readStoredDrafts(page)).toEqual([]);
+  await expect(page.locator("#restoreDraftBtn")).toBeHidden();
+});
+
+async function failAutosaveWithStoredDraft(page) {
+  const saved = await importStoredDraft(page);
+  const status = page.locator("#draftRecoveryStatus");
   await page.evaluate(() => {
     IDBObjectStore.prototype.put = function () {
       throw new DOMException("Storage full", "QuotaExceededError");

@@ -4922,7 +4922,7 @@
             const write = draftWriteChain
                 .catch(() => undefined)
                 .then(async () => {
-                    if (!currentOutput || revision !== draftRevision) return false;
+                    if (!currentOutput || draftStorageUnavailable || revision !== draftRevision) return false;
                     const saved = await draftStore.save(payload);
                     if (revision !== draftRevision) return false;
                     draftPersisted = true;
@@ -4965,6 +4965,13 @@
             }, immediate ? 0 : 650);
         }
 
+        function flushPendingDraftSave() {
+            if (draftSaveTimer === null) return;
+            clearTimeout(draftSaveTimer);
+            draftSaveTimer = null;
+            void persistCurrentDraft();
+        }
+
         async function removePersistedDraft({ notice = '' } = {}) {
             cancelPendingDraftSave();
             pendingDraft = null;
@@ -4992,13 +4999,8 @@
             try {
                 if (draftStorageUnavailable || !currentOutput) return;
                 draftExportDecisionPending = true;
-                if (draftSaveTimer) {
-                    clearTimeout(draftSaveTimer);
-                    draftSaveTimer = null;
-                    await persistCurrentDraft(draftRevision);
-                } else {
-                    await draftWriteChain.catch(() => undefined);
-                }
+                flushPendingDraftSave();
+                await draftWriteChain.catch(() => undefined);
                 if (!shouldPromptDraftAfterExport({
                     downloadSucceeded: true,
                     storageUnavailable: draftStorageUnavailable,
@@ -5176,6 +5178,11 @@
         function confirmDiscardBodyEdits(message) {
             return !hasUnsavedBodyEdits() || confirm(message);
         }
+
+        window.addEventListener('pagehide', flushPendingDraftSave);
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') flushPendingDraftSave();
+        });
 
         window.addEventListener('beforeunload', (event) => {
             if (!hasUnsavedBodyEdits() || draftPersisted) return;
