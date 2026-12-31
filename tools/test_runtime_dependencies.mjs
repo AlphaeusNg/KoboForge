@@ -115,4 +115,63 @@ const pdfModule = await loadModuleDependency(pdfDependency);
 equal(importAttempts, 2, "module failure should clear the cached promise for retry");
 equal(typeof pdfModule.GlobalWorkerOptions, "object", "module retry should return the dependency");
 
+const timers = new Map();
+const urls = [];
+const loadStalled = createModuleDependencyLoader({
+  setTimeoutFn(callback, delay) {
+    timers.set(callback, delay);
+    return callback;
+  },
+  clearTimeoutFn: (id) => timers.delete(id),
+  importFn(url) {
+    urls.push(url);
+    return urls.length === 1 ? new Promise(() => {}) : pdfModule;
+  },
+});
+const stalled = loadStalled(pdfDependency);
+equal(loadStalled(pdfDependency), stalled, "a stalled import should still be shared");
+equal(timers.size, 1, "module loading must schedule a timeout before waiting for the CDN");
+const [[expire, delay]] = timers;
+equal(delay, 12000, "modules should use the script timeout");
+expire();
+await rejects(
+  Promise.race([stalled, new Promise((_, reject) => {
+    setImmediate(() => reject(new Error("timeout did not settle the import")));
+  })]),
+  (error) => error instanceof RuntimeDependencyError
+    && error.message === "PDF converter could not load. Check your connection, then try again."
+    && error.cause?.message === "Timed out after 12000 ms",
+  "a stalled module should reject with an actionable timeout",
+);
+equal(timers.size, 0, "timeout should clear the timer");
+const recovered = loadStalled(pdfDependency);
+equal(recovered !== stalled, true, "timeout should evict the pending promise");
+equal(await recovered, pdfModule, "retry should succeed while the first import remains stalled");
+equal(urls[0], pdfDependency.url, "first import should keep the original URL");
+equal(urls[1], pdfDependency.url + "?retry=1", "retry should bypass the browser module cache");
+equal(loadStalled(pdfDependency), recovered, "successful retries should stay cached");
+equal(timers.size, 0, "success should clear the timer");
+
+const tagged = { ...pdfDependency, url: pdfDependency.url + "?v=1#section" };
+const attempts = [];
+let rejectLate;
+const loadTagged = createModuleDependencyLoader({
+  importFn(url) {
+    attempts.push(url);
+    if (attempts.length === 1) throw new Error("sync failure");
+    if (attempts.length === 2) return Promise.reject(new Error("async failure"));
+    if (attempts.length === 3) return new Promise((_, reject) => { rejectLate = reject; });
+    return pdfModule;
+  },
+});
+await rejects(loadTagged(tagged), RuntimeDependencyError, "synchronous failure should allow retry");
+await rejects(loadTagged(tagged), RuntimeDependencyError, "async failure should allow retry");
+await rejects(loadTagged(tagged, { timeoutMs: 1 }), RuntimeDependencyError, "retry can time out");
+const latest = loadTagged(tagged);
+equal(await latest, pdfModule, "a later retry should recover");
+equal(attempts[3], pdfDependency.url + "?v=1&retry=3#section", "preserve query and fragment");
+rejectLate(new Error("late failure"));
+await new Promise((resolve) => setImmediate(resolve));
+equal(loadTagged(tagged), latest, "late failure must not evict the successful retry");
+
 console.log(`Runtime dependency tests passed (${assertions} assertions).`);

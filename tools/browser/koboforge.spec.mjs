@@ -291,7 +291,10 @@ async function routeLocalPdfJs(page) {
     headers: { "access-control-allow-origin": "*" },
     body,
   });
-  await page.route(PDFJS_MODULE_URL, async (route) => route.fulfill(response(moduleBody)));
+  await page.route(
+    (url) => url.origin + url.pathname === PDFJS_MODULE_URL,
+    (route) => route.fulfill(response(moduleBody)),
+  );
   await page.route(PDFJS_WORKER_URL, async (route) => route.fulfill(response(workerBody)));
 }
 
@@ -1354,6 +1357,52 @@ test("retains DOCX underline and intentional writing space in EPUB", async ({ pa
   const chapter = await archive.file("OEBPS/chapter-1.xhtml").async("string");
   expect(chapter).toContain("<u>Underlined study prompt</u>");
   expect(chapter).toContain("kf-note-space kf-space-4");
+});
+
+test("retries a stalled PDF.js import and exports the PDF", async ({ page }, testInfo) => {
+  testInfo.setTimeout(60_000);
+  await routeLocalPdfJs(page);
+  // Leave the original request pending even while the retry converts the PDF.
+  await page.route(PDFJS_MODULE_URL, () => {});
+  await page.addInitScript(() => {
+    const schedule = window.setTimeout;
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay === 12000 && !window.expirePdfLoad) {
+        window.expirePdfLoad = () => callback(...args);
+        return schedule(callback, 60000, ...args);
+      }
+      return schedule(callback, delay, ...args);
+    };
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#deviceSpec")).not.toHaveText("—");
+  const file = join(realDocumentsDir, "Numbers 20-21 Sermon Outline.pdf");
+  const input = page.locator("#fileInput");
+  const first = page.waitForRequest(PDFJS_MODULE_URL);
+  await input.setInputFiles(file);
+  await first;
+  await page.evaluate(() => window.expirePdfLoad());
+  const message = "PDF converter could not load. Check your connection, then try again.";
+  await expect(page.locator("#status")).toHaveText(message);
+  const errors = runtimeErrors.get(page);
+  expect(errors).toHaveLength(1);
+  expect(errors[0]).toContain("console: [KoboForge]");
+  expect(errors[0]).toContain(message);
+  errors.shift();
+
+  const retry = page.waitForRequest(PDFJS_MODULE_URL + "?retry=1");
+  const worker = page.waitForRequest(PDFJS_WORKER_URL);
+  await input.setInputFiles(file);
+  await Promise.all([retry, worker]);
+  await expect(page.locator("#status")).toHaveText("PDF ready · editable · Kobo Libra Colour", {
+    timeout: 30_000,
+  });
+  const { chapter } = await downloadPublication(page);
+  expect(chapter).toContain("kf-pdf-page");
+  const text = await page.evaluate((html) => (
+    new DOMParser().parseFromString(html, "application/xhtml+xml").documentElement.textContent
+  ), chapter);
+  expect(normalizeDocumentText(text)).toContain("Discussion Questions");
 });
 
 test("keeps single-column PDF words ordered and correctly spaced in EPUB", async ({ page }) => {
