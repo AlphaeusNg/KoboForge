@@ -517,19 +517,61 @@ assert.deepEqual(
     'named export stages must not change packaged image bytes'
 );
 
+const linkedChapters = [
+    {
+        title: 'First',
+        html: `<h1 id="one">First</h1><a href="#one">Here</a><a href="#two">Next</a>
+<p><a id="footnote-ref-1" href="#footnote-1">Note 1</a></p>`
+    },
+    {
+        title: 'Second',
+        html: `<h1 id="two">Second</h1><a href="#two">Here</a><a href="#one">Previous</a>
+<p id="footnote-1">Note 1 <a href="#footnote-ref-1">Return</a></p>`
+    }
+];
+function exportLinkedBook(chapters) {
+    return buildReflowableEpubArchive(JSZip, {
+        title: 'Fragment links', author: 'KoboForge', lang: 'en',
+        identifier: 'urn:uuid:43c5a84c-54ef-4e54-8a18-a5f05cf02ce9',
+        chapters
+    }, { type: 'nodebuffer' });
+}
+
+const splitArchive = await exportLinkedBook(linkedChapters);
+const splitZip = await JSZip.loadAsync(splitArchive);
+for (const [index, localId] of ['one', 'two'].entries()) {
+    const path = `OEBPS/chapter-${index + 1}.xhtml`;
+    const markup = await splitZip.file(path).async('string');
+    assert.ok(markup.includes(`href="#${localId}"`));
+    const fragments = [...markup.matchAll(/\shref="([^"#]*)#([^"]+)"/g)];
+    assert.equal(fragments.length, 3);
+    for (const [, file, id] of fragments) {
+        const targetPath = new URL(file, `https://book.invalid/${path}`).pathname.slice(1);
+        const target = splitZip.file(targetPath);
+        assert.ok(target, `Missing ${targetPath}`);
+        assert.ok((await target.async('string')).includes(`id="${id}"`), `Missing ${targetPath}#${id}`);
+    }
+}
+
+const combined = linkedChapters.map(({ html }) => html).join('\n');
+const singleZip = await JSZip.loadAsync(await exportLinkedBook([{ title: 'All', html: combined }]));
+assert.ok((await singleZip.file('OEBPS/chapter-1.xhtml').async('string')).includes(combined));
+
 if (process.env.EPUBCHECK_JAR) {
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'koboforge-reflowable-'));
     const outputPath = join(fixtureRoot, 'fixture.epub');
     try {
-        writeFileSync(outputPath, archive);
-        const result = spawnSync('java', ['-jar', process.env.EPUBCHECK_JAR, outputPath], {
-            encoding: 'utf8'
-        });
-        assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+        for (const book of [archive, splitArchive]) {
+            writeFileSync(outputPath, book);
+            const result = spawnSync('java', ['-jar', process.env.EPUBCHECK_JAR, outputPath], {
+                encoding: 'utf8'
+            });
+            assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+        }
         console.log('Reflowable EPUB package passed EPUBCheck.');
     } finally {
         rmSync(fixtureRoot, { recursive: true, force: true });
     }
 }
 
-console.log('KoboForge reflowable EPUB package tests passed (97 assertions).');
+console.log('KoboForge reflowable EPUB package tests passed.');
